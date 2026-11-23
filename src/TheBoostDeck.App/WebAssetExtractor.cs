@@ -21,6 +21,7 @@ public static class WebAssetExtractor
 
         ExtractHostSkinManager(directory, assembly);
         ExtractLogo(directory, assembly);
+        ExtractSkinFileIcon(directory, assembly);
 
         var themesDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -54,6 +55,16 @@ public static class WebAssetExtractor
         var path = Path.Combine(directory, "logo.png");
         using var stream = assembly.GetManifestResourceStream("TheBoostDeck.Web.logo.png")
                            ?? throw new InvalidOperationException("The embedded logo resource is missing.");
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+        stream.CopyTo(file);
+        return path;
+    }
+
+    private static string ExtractSkinFileIcon(string directory, Assembly assembly)
+    {
+        var path = Path.Combine(directory, "skin-file.ico");
+        using var stream = assembly.GetManifestResourceStream("TheBoostDeck.Assets.skin-file.ico")
+                           ?? throw new InvalidOperationException("The embedded skin file icon is missing.");
         using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
         stream.CopyTo(file);
         return path;

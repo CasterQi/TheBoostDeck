@@ -180,7 +180,7 @@ public partial class App : System.Windows.Application
 
             try
             {
-                SkinFileAssociation.EnsureRegistered(_logger!);
+                SkinFileAssociation.EnsureRegistered(_logger!, Path.Combine(_webDirectory, "skin-file.ico"));
             }
             catch (Exception exception)
             {

@@ -47,7 +47,11 @@ public sealed class LhmTelemetryCollector : ITelemetryCollector, ITelemetryInven
             IsGpuEnabled = true,
             IsMemoryEnabled = true,
             IsMotherboardEnabled = true,
-            IsStorageEnabled = true,
+            // Storage stays off: LHM would open handles on every physical drive
+            // (including USB sticks and card readers), block safe removal and
+            // stall on SMART queries. Disk rates come from PDH instead, and
+            // volume capacity from DriveInfo, without touching removable media.
+            IsStorageEnabled = false,
             IsNetworkEnabled = true,
             IsControllerEnabled = true
         };
@@ -273,7 +277,9 @@ public sealed class LhmTelemetryCollector : ITelemetryCollector, ITelemetryInven
         var drives = new List<DriveMetrics>();
         try
         {
-            foreach (var drive in DriveInfo.GetDrives().Where(item => item.IsReady && item.DriveType == DriveType.Fixed))
+            // DriveType must be checked first: IsReady on a removable drive or
+            // card reader polls the device and can spin it up.
+            foreach (var drive in DriveInfo.GetDrives().Where(item => item.DriveType == DriveType.Fixed && item.IsReady))
             {
                 try
                 {
@@ -303,7 +309,6 @@ public sealed class LhmTelemetryCollector : ITelemetryCollector, ITelemetryInven
         {
         }
 
-        var storage = hardware.Where(item => item.HardwareType == HardwareType.Storage).ToArray();
         var totalCapacity = drives.Count == 0
             ? MetricValue.Unavailable("GB", "未检测到固定磁盘")
             : MetricValue.Available(drives.Sum(drive => drive.Total.Value ?? 0d), "GB", "DriveInfo / fixed drives");
@@ -311,14 +316,24 @@ public sealed class LhmTelemetryCollector : ITelemetryCollector, ITelemetryInven
             ? MetricValue.Unavailable("GB", "未检测到固定磁盘")
             : MetricValue.Available(drives.Sum(drive => drive.Used.Value ?? 0d), "GB", "DriveInfo / fixed drives");
 
+        // Windows perf counters give fresh, non-blocking rates without opening
+        // any drive handle, so removable media is never touched.
+        var readRate = MetricValue.Unavailable("B/s", "磁盘性能计数器不可用");
+        var writeRate = MetricValue.Unavailable("B/s", "磁盘性能计数器不可用");
+        if (DiskActivityReader.TryRead(out var readBytes, out var writeBytes))
+        {
+            readRate = MetricValue.Available(readBytes, "B/s", "PDH / PhysicalDisk(_Total)");
+            writeRate = MetricValue.Available(writeBytes, "B/s", "PDH / PhysicalDisk(_Total)");
+        }
+
         return new StorageMetrics
         {
             Drives = drives,
             DriveCount = drives.Count,
             TotalCapacity = totalCapacity,
             UsedTotal = usedTotal,
-            ReadRate = SumSensors(storage, SensorType.Throughput, "Read Rate", "B/s", "未检测到磁盘读取速率传感器"),
-            WriteRate = SumSensors(storage, SensorType.Throughput, "Write Rate", "B/s", "未检测到磁盘写入速率传感器")
+            ReadRate = readRate,
+            WriteRate = writeRate
         };
     }
 

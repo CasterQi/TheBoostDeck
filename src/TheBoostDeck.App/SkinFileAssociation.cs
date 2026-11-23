@@ -18,7 +18,7 @@ internal static class SkinFileAssociation
     private const int ShcneAssocChanged = 0x08000000;
     private const uint ShcnfIdList = 0x0000;
 
-    public static void EnsureRegistered(IAppLogger logger)
+    public static void EnsureRegistered(IAppLogger logger, string? iconPath = null)
     {
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
@@ -48,7 +48,12 @@ internal static class SkinFileAssociation
             changed |= SetDefaultValue(progId, "TheBoostDeck Skin");
 
             using (var icon = progId.CreateSubKey("DefaultIcon"))
-                changed |= SetDefaultValue(icon, $"\"{exePath}\",0");
+            {
+                var iconValue = !string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath)
+                    ? $"\"{iconPath}\",0"
+                    : $"\"{exePath}\",0";
+                changed |= SetDefaultValue(icon, iconValue);
+            }
 
             using (var commandKey = progId.CreateSubKey(@"shell\open\command"))
                 changed |= SetDefaultValue(commandKey, command);

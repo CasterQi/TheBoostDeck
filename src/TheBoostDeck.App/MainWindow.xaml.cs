@@ -162,6 +162,10 @@ public partial class MainWindow : Window
     {
         RestorePlacement();
         await InitializeWebViewAsync();
+        // Persist the settled placement once the window has finished its DPI move.
+        // The 500ms timer can otherwise capture an intermediate position and save
+        // an off-screen value that comes back on the next start.
+        SavePlacement();
     }
 
     private async Task InitializeWebViewAsync()
@@ -906,10 +910,17 @@ public partial class MainWindow : Window
             return;
         _placementRestored = true;
 
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+            return;
+
         if (_lastSettings.Left.HasValue && _lastSettings.Top.HasValue)
         {
-            Left = _lastSettings.Left.Value;
-            Top = _lastSettings.Top.Value;
+            // Saved placement is in physical pixels. Window.Left/Top are DIPs, so
+            // divide by the window's own scale instead of handing WPF raw pixels.
+            var scale = Math.Max(1d, GetDpiForWindow(handle) / 96d);
+            Left = Math.Round(_lastSettings.Left.Value / scale, 2);
+            Top = Math.Round(_lastSettings.Top.Value / scale, 2);
             EnsureVisible();
             return;
         }
@@ -925,14 +936,19 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
 
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var widthPixels = ActualWidth * dpi.DpiScaleX;
-        var heightPixels = ActualHeight * dpi.DpiScaleY;
-        var x = screen.WorkingArea.Left + (int)Math.Max(0, (screen.WorkingArea.Width - widthPixels) / 2d);
-        var y = screen.WorkingArea.Top + (int)Math.Max(0, (screen.WorkingArea.Height - heightPixels) / 2d);
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        if (handle != IntPtr.Zero)
-            SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+        if (handle == IntPtr.Zero)
+            return;
+
+        var rect = new NativeRect();
+        var hasRect = GetWindowRect(handle, out rect);
+        var width = hasRect ? rect.Right - rect.Left : (int)Math.Round(ActualWidth > 0 ? ActualWidth : Width);
+        var height = hasRect ? rect.Bottom - rect.Top : (int)Math.Round(ActualHeight > 0 ? ActualHeight : Height);
+        var x = screen.WorkingArea.Left + (int)Math.Max(0, (screen.WorkingArea.Width - width) / 2d);
+        var y = screen.WorkingArea.Top + (int)Math.Max(0, (screen.WorkingArea.Height - height) / 2d);
+        var scale = Math.Max(1d, GetDpiForWindow(handle) / 96d);
+        Left = Math.Round(x / scale, 2);
+        Top = Math.Round(y / scale, 2);
     }
 
     private async void InstallResizeBands()
@@ -1006,27 +1022,34 @@ public partial class MainWindow : Window
         if (handle == IntPtr.Zero)
             return;
 
+        var rect = new NativeRect();
+        if (!GetWindowRect(handle, out rect))
+            return;
+
         var monitor = MonitorFromWindow(handle, MonitorDefaultToNearest);
         var monitorInfo = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (!GetMonitorInfo(monitor, ref monitorInfo))
             return;
 
         var work = monitorInfo.WorkArea;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var widthPx = (int)Math.Round(Math.Max(ActualWidth, Width) * dpi.DpiScaleX);
-        var heightPx = (int)Math.Round(Math.Max(ActualHeight, Height) * dpi.DpiScaleY);
-        var leftPx = (int)Math.Round(Left * dpi.DpiScaleX);
-        var topPx = (int)Math.Round(Top * dpi.DpiScaleY);
+        var visibleWidth = Math.Min(rect.Right, work.Right) - Math.Max(rect.Left, work.Left);
 
-        // The top strip is the drag region. Keep it fully on screen with enough
-        // width to grab; otherwise the window is effectively unreachable for users.
-        var visibleWidth = Math.Min(leftPx + widthPx, work.Right) - Math.Max(leftPx, work.Left);
-        if (topPx >= work.Top && topPx + 48 <= work.Bottom && visibleWidth >= 120)
+        // Only the title strip has to stay reachable. Overflowing the left, right
+        // or bottom edge is fine as long as the drag area can be grabbed.
+        var titleVisible = rect.Top >= work.Top && rect.Top + 48 <= work.Bottom && visibleWidth >= 120;
+        if (titleVisible)
             return;
 
-        var x = Math.Max(work.Left, Math.Min(leftPx, work.Right - widthPx));
-        var y = Math.Max(work.Top, Math.Min(topPx, work.Bottom - heightPx));
-        SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+        var targetX = rect.Left;
+        if (visibleWidth < 120)
+            targetX = (int)Math.Max(work.Left, Math.Min(rect.Left, work.Right - 120));
+        var targetY = (int)Math.Max(work.Top, Math.Min(rect.Top, work.Bottom - 48));
+
+        var scale = Math.Max(1d, GetDpiForWindow(handle) / 96d);
+        Left = Math.Round(targetX / scale, 2);
+        Top = Math.Round(targetY / scale, 2);
+        UpdateLayout();
+        SetWindowPos(handle, IntPtr.Zero, targetX, targetY, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
@@ -1053,7 +1076,13 @@ public partial class MainWindow : Window
         };
 
         if (WindowState == WindowState.Normal)
-            current = current with { Left = Left, Top = Top, Width = Width, Height = Height };
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var rect = new NativeRect();
+            current = handle != IntPtr.Zero && GetWindowRect(handle, out rect)
+                ? current with { Left = rect.Left, Top = rect.Top, Width = Width, Height = Height }
+                : current with { Left = Left, Top = Top, Width = Width, Height = Height };
+        }
 
         // Remember this skin's own placement, size, and zoom, so switching back to it
         // restores the layout it was last shown with.
@@ -1137,6 +1166,12 @@ public partial class MainWindow : Window
         int cx,
         int cy,
         uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
