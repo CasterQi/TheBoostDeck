@@ -115,6 +115,10 @@ internal static class UiText
             "ApplicationStartupFailed" => isEnglish
                 ? "TheBoostDeck could not start. Check %LocalAppData%\\TheBoostDeck\\logs."
                 : "TheBoostDeck 启动失败，请查看 %LocalAppData%\\TheBoostDeck\\logs。",
+            "UnhandledErrorTitle" => isEnglish ? "TheBoostDeck hit an error" : "TheBoostDeck 遇到错误",
+            "UnhandledError" => isEnglish
+                ? "An unexpected error occurred. TheBoostDeck will keep running; details were written to %LocalAppData%\\TheBoostDeck\\logs."
+                : "发生了意外错误，程序将继续运行。详细信息已写入 %LocalAppData%\\TheBoostDeck\\logs。",
             _ => key
         };
     }

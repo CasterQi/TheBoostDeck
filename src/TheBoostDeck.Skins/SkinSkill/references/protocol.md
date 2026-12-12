@@ -174,6 +174,10 @@ Settings and skin manager actions:
 - `{ "type": "open-settings" }` → the host opens its shared control center (General as the landing page, then Skins and About). The Skins tab contains the catalog, previews, switching, import, export, delete, and export-skill. This is the required entry for every skin.
 - `{ "type": "open-skin-manager" }` → optional direct shortcut that opens the same host panel on the Skins tab. The skin does not receive `skin-catalog` or `skin-action`; those messages belong to the host panel.
 
+External links:
+
+- `{ "type": "open-external", "url": "https://example.com" }` → the host hands the link to the default browser. Send it from a real user gesture (click or keydown) and only for absolute `http(s)` URLs; anything else is rejected and logged. A plain `<a href>` is not enough — the host blocks skin navigation and new windows — so a link that should leave the app has to go through this message.
+
 ## Required controls
 
 Every custom skin must provide this minimum set:

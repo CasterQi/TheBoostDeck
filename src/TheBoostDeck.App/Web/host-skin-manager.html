@@ -672,14 +672,15 @@
         return text.indexOf("en") === 0 ? "en-US" : "zh-CN";
       }
 
-      function postHost(type, payload) {
-        if (window.parent === window) return false;
-        window.parent.postMessage({
-          __tbdHostManagerRequest: true,
-          type: type,
-          payload: payload || {}
-        }, "*");
-        return true;
+      function postHost(payload) {
+        // Talk to the host directly. The host only accepts management commands
+        // from its own panel origin, so a skin page cannot forge them by
+        // relaying messages through window.parent.
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+          window.chrome.webview.postMessage(payload || {});
+          return true;
+        }
+        return false;
       }
 
       function closeHost() {
@@ -767,7 +768,7 @@
       }
 
       function requestSettings() {
-        if (!postHost("request", { type: "request-settings" })) {
+        if (!postHost({ type: "request-settings" })) {
           setStatus(labels.webOnly, true);
           return false;
         }
@@ -777,7 +778,7 @@
       function openExternal(url) {
         var target = String(url || "");
         if (!/^https?:\/\//i.test(target)) return;
-        if (!postHost("request", { type: "open-external", url: target })) {
+        if (!postHost({ type: "open-external", url: target })) {
           window.open(target, "_blank", "noopener,noreferrer");
         }
       }
@@ -925,7 +926,7 @@
               return;
             }
             setStatus(labels.selecting, false);
-            if (!postHost("request", { type: "set-skin", id: item.id })) {
+            if (!postHost({ type: "set-skin", id: item.id })) {
               setStatus(labels.webOnly, true);
             }
           });
@@ -977,7 +978,7 @@
       }
 
       function requestSkins() {
-        if (!postHost("request", { type: "request-skins" })) {
+        if (!postHost({ type: "request-skins" })) {
           setStatus(labels.webOnly, true);
           return false;
         }
@@ -990,15 +991,15 @@
       });
       importButton.addEventListener("click", function () {
         setStatus("", false);
-        if (!postHost("request", { type: "import-skin" })) setStatus(labels.webOnly, true);
+        if (!postHost({ type: "import-skin" })) setStatus(labels.webOnly, true);
       });
       exportButton.addEventListener("click", function () {
         if (!catalog || !catalog.activeId) return;
-        if (!postHost("request", { type: "export-skin", id: catalog.activeId })) setStatus(labels.webOnly, true);
+        if (!postHost({ type: "export-skin", id: catalog.activeId })) setStatus(labels.webOnly, true);
       });
       exportSkillButton.addEventListener("click", function () {
         setStatus("", false);
-        if (!postHost("request", { type: "export-skill" })) setStatus(labels.webOnly, true);
+        if (!postHost({ type: "export-skill" })) setStatus(labels.webOnly, true);
       });
       tabs.forEach(function (button) {
         button.addEventListener("click", function () {
@@ -1012,13 +1013,13 @@
         });
       });
       languageSelect.addEventListener("change", function () {
-        if (!postHost("request", { type: "set-language", language: languageSelect.value })) {
+        if (!postHost({ type: "set-language", language: languageSelect.value })) {
           setStatus(labels.webOnly, true);
         }
       });
       refreshSelect.addEventListener("change", function () {
         var value = Number(refreshSelect.value);
-        if (!postHost("request", { type: "set-refresh-interval", value: value })) {
+        if (!postHost({ type: "set-refresh-interval", value: value })) {
           setStatus(labels.webOnly, true);
         }
       });
@@ -1026,7 +1027,7 @@
       zoomApplyButton.addEventListener("click", function () {
         var value = Number(zoomRange.value);
         if (value === appliedZoom) return;
-        if (!postHost("request", { type: "set-zoom", value: value })) {
+        if (!postHost({ type: "set-zoom", value: value })) {
           setStatus(labels.webOnly, true);
           return;
         }
@@ -1034,20 +1035,20 @@
         syncZoomControls();
       });
       topmostCheckbox.addEventListener("change", function () {
-        if (!postHost("request", { type: "set-topmost", value: topmostCheckbox.checked })) {
+        if (!postHost({ type: "set-topmost", value: topmostCheckbox.checked })) {
           setStatus(labels.webOnly, true);
         }
       });
       startupCheckbox.addEventListener("change", function () {
-        if (!postHost("request", { type: "set-startup", enabled: startupCheckbox.checked })) {
+        if (!postHost({ type: "set-startup", enabled: startupCheckbox.checked })) {
           setStatus(labels.webOnly, true);
         }
       });
       hideButton.addEventListener("click", function () {
-        if (!postHost("request", { type: "hide-window" })) setStatus(labels.webOnly, true);
+        if (!postHost({ type: "hide-window" })) setStatus(labels.webOnly, true);
       });
       exitButton.addEventListener("click", function () {
-        if (!postHost("request", { type: "close-window" })) setStatus(labels.webOnly, true);
+        if (!postHost({ type: "close-window" })) setStatus(labels.webOnly, true);
       });
       document.addEventListener("keydown", function (event) {
         if (event.key === "Escape") {
@@ -1066,7 +1067,7 @@
         closeDeleteConfirm();
         if (!id) return;
         setStatus(labels.deleting, false);
-        if (!postHost("request", { type: "delete-skin", id: id })) {
+        if (!postHost({ type: "delete-skin", id: id })) {
           setStatus(labels.webOnly, true);
         }
       });
@@ -1078,13 +1079,13 @@
       if (restoreBuiltInButton) {
         restoreBuiltInButton.addEventListener("click", function () {
           setStatus("", false);
-          if (!postHost("request", { type: "restore-built-in-skin" })) setStatus(labels.webOnly, true);
+          if (!postHost({ type: "restore-built-in-skin" })) setStatus(labels.webOnly, true);
         });
       }
       if (restoreBundledButton) {
         restoreBundledButton.addEventListener("click", function () {
           setStatus("", false);
-          if (!postHost("request", { type: "restore-bundled-skins" })) setStatus(labels.webOnly, true);
+          if (!postHost({ type: "restore-bundled-skins" })) setStatus(labels.webOnly, true);
         });
       }
       window.addEventListener("message", function (event) {

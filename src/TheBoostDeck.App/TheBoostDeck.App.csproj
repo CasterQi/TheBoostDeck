@@ -19,7 +19,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>TheBoostDeck</AssemblyName>
-    <Version>0.1.3</Version>
+    <Version>0.1.4</Version>
     <Product>TheBoostDeck</Product>
     <Authors>TheBoostDeck contributors</Authors>
     <Description>Responsive secondary-display hardware monitoring for Windows.</Description>

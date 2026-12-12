@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
-using System.Windows;
 using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Threading;
 using TheBoostDeck.Core;
 using TheBoostDeck.Infrastructure;
 using TheBoostDeck.Skins;
@@ -17,6 +18,7 @@ public partial class App : System.Windows.Application
     private Mutex? _singleInstance;
     private bool _ownsMutex;
     private bool _exitRequested;
+    private bool _crashNoticeShown;
     private IAppLogger? _logger;
     private ITelemetryCollector? _collector;
     private TelemetryService? _telemetry;
@@ -70,21 +72,31 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        // Register before anything else so a failure during startup is logged too.
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+
         _singleInstance = new Mutex(true, @"Local\TheBoostDeck.SingleInstance", out _ownsMutex);
         if (!_ownsMutex)
         {
-            // A .boostskin double-click starts a second process; hand the package to
-            // the instance that already owns the tray icon instead of dropping it.
+            // A second launch must not vanish silently. A .boostskin double-click hands
+            // the package to the instance that already owns the tray icon, and a plain
+            // launch asks that instance to bring its window to the front.
+            AllowSetForegroundWindow(AnyProcess);
+
             var forwarded = GetSkinArgumentPath(e.Args);
             if (forwarded is not null)
                 SkinImportChannel.TrySend(forwarded);
+            else
+                SkinImportChannel.TryActivate();
 
             Shutdown();
             return;
         }
 
         _skinImportCts = new CancellationTokenSource();
-        SkinImportChannel.Listen(HandleSkinImportRequest, _skinImportCts.Token);
+        SkinImportChannel.Listen(HandleSkinImportRequest, HandleActivateRequest, _skinImportCts.Token);
 
         StartupSplash? splash = null;
         try
@@ -207,6 +219,56 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        LogCrash("An unhandled UI exception occurred.", e.Exception);
+
+        // A single UI glitch must not take the HUD down; the details are in the log.
+        e.Handled = true;
+
+        if (_crashNoticeShown)
+            return;
+
+        _crashNoticeShown = true;
+        try
+        {
+            System.Windows.MessageBox.Show(
+                UiText.Get(_settings.Language, "UnhandledError"),
+                UiText.Get(_settings.Language, "UnhandledErrorTitle"),
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        catch (Exception)
+        {
+            // A failing message box must not replace the original error.
+        }
+    }
+
+    private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        // The process is terminating, so only record what happened.
+        if (e.ExceptionObject is Exception exception)
+            LogCrash("A fatal unhandled exception occurred; the process is terminating.", exception);
+    }
+
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        LogCrash("An unobserved task exception occurred.", e.Exception);
+        e.SetObserved();
+    }
+
+    private void LogCrash(string message, Exception exception)
+    {
+        try
+        {
+            (_logger ??= new FileLogger()).Error(message, exception);
+        }
+        catch (Exception)
+        {
+            // Logging must never turn a recoverable error into a fatal one.
+        }
+    }
+
     private static string? GetSkinArgumentPath(string[] args)
     {
         if (args.Length == 0)
@@ -257,6 +319,33 @@ public partial class App : System.Windows.Application
         _window?.Dispatcher.BeginInvoke(new Action(() => ImportSkinFromExternal(path)));
     }
 
+    private void HandleActivateRequest()
+    {
+        _logger?.Info("A second launch asked for the window to come to the front.");
+
+        // The request arrives on a pipe thread, so the window is touched on the UI thread.
+        // A launch that lands while this instance is still starting needs nothing: the
+        // window appears on its own once startup finishes.
+        _window?.Dispatcher.BeginInvoke(new Action(BringWindowToFront));
+    }
+
+    private void BringWindowToFront()
+    {
+        if (_window is null)
+            return;
+
+        ShowWindow();
+
+        // Windows can refuse to hand the foreground to a process the user did not just
+        // touch. Raising the window above everything for one layout pass still puts it
+        // in front, and the saved topmost setting is restored right after.
+        var topmost = _window.Topmost;
+        _window.Topmost = true;
+        _window.Dispatcher.BeginInvoke(
+            new Action(() => _window.Topmost = topmost),
+            DispatcherPriority.ApplicationIdle);
+    }
+
     private void ImportSkinFromExternal(string path)
     {
         if (_skinManager is null || _window is null)
@@ -268,8 +357,7 @@ public partial class App : System.Windows.Application
             _logger?.Info($"Skin '{runtime.Id}' was imported from '{path}'.");
 
             // A skin opened from Explorer should be visible right away.
-            _window.Show();
-            _window.Activate();
+            BringWindowToFront();
 
             if (!TryActivateSkin(runtime))
                 ShowSkinError();
@@ -438,6 +526,16 @@ public partial class App : System.Windows.Application
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    /// <summary>
+    /// ASFW_ANY: lets the instance that receives the activation request take the
+    /// foreground, which Windows otherwise denies to a process that is not the
+    /// one the user just interacted with.
+    /// </summary>
+    private const uint AnyProcess = 0xFFFFFFFF;
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 
     private void PopulateScreens(WinForms.ToolStripMenuItem screensItem)
     {

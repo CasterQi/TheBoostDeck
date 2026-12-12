@@ -54,6 +54,28 @@ public partial class MainWindow : Window
     private const string SkinHost = "skin.theboostdeck";
 
     /// <summary>
+    /// Commands a skin page may send. Skins are third-party HTML and JavaScript,
+    /// so they only get window chrome, the entry points into the host-owned
+    /// control center, and an explicit hand-off of a web link to the browser.
+    /// Everything that changes settings, skins, or files is accepted from the
+    /// host panel origin only.
+    /// </summary>
+    private static readonly HashSet<string> SkinAllowedCommands = new(StringComparer.Ordinal)
+    {
+        "begin-drag",
+        "begin-resize",
+        "toggle-maximize",
+        "toggle-topmost",
+        "hide-window",
+        "close-window",
+        "open-settings",
+        "open-skin-manager",
+        "open-external",
+        "set-language",
+        "request-settings"
+    };
+
+    /// <summary>
     /// WebView2 renders in its own child HWND, so WM_NCHITTEST for the window
     /// edge never reaches the WPF window. This transparent overlay lives in the
     /// page instead: it shows the resize cursors and asks the host to start the
@@ -202,6 +224,7 @@ public partial class MainWindow : Window
                 _app.WebDirectory,
                 CoreWebView2HostResourceAccessKind.Allow);
             WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            WebView.CoreWebView2.FrameCreated += OnFrameCreated;
             WebView.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
             WebView.CoreWebView2.NavigationStarting += OnNavigationStarting;
             WebView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
@@ -469,6 +492,7 @@ public partial class MainWindow : Window
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
         {
+            _logger.Error($"Rejected an external link that is not an absolute http(s) URL: {rawUrl}");
             return;
         }
 
@@ -478,6 +502,7 @@ public partial class MainWindow : Window
             {
                 UseShellExecute = true
             });
+            _logger.Info($"Opened an external link: {uri.AbsoluteUri}");
         }
         catch (Exception exception)
         {
@@ -691,15 +716,60 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Accepts a command only from the origin that is allowed to send it. The
+    /// host panel is served from its own virtual host, so a skin page cannot
+    /// reach the management commands by posting the same JSON itself.
+    /// </summary>
+    private static bool IsCommandAllowed(string? source, string command)
+    {
+        if (IsFromHost(source, HostSkinManager.VirtualHost))
+            return true;
+
+        return IsFromHost(source, SkinHost) && SkinAllowedCommands.Contains(command);
+    }
+
+    /// <summary>
+    /// Matches the origin itself instead of a loose prefix, so a host such as
+    /// "panel.theboostdeck.example" can never pass for the real panel.
+    /// </summary>
+    private static bool IsFromHost(string? source, string host)
+        => source is not null
+           && (source.Equals($"https://{host}", StringComparison.OrdinalIgnoreCase)
+               || source.StartsWith($"https://{host}/", StringComparison.OrdinalIgnoreCase));
+
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        => HandleWebMessage(e.Source, e.WebMessageAsJson);
+
+    /// <summary>
+    /// A frame posts through its own event instead of the top-level one, so every
+    /// frame is routed into the same origin check as the skin page itself.
+    /// </summary>
+    private void OnFrameCreated(object? sender, CoreWebView2FrameCreatedEventArgs e)
+        => e.Frame.WebMessageReceived += OnFrameWebMessageReceived;
+
+    private void OnFrameWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        => HandleWebMessage(e.Source, e.WebMessageAsJson);
+
+    private void HandleWebMessage(string? source, string json)
     {
         try
         {
-            using var message = JsonDocument.Parse(e.WebMessageAsJson);
+            using var message = JsonDocument.Parse(json);
             if (!message.RootElement.TryGetProperty("type", out var type))
                 return;
 
-            switch (type.GetString())
+            var command = type.GetString();
+            if (string.IsNullOrWhiteSpace(command))
+                return;
+
+            if (!IsCommandAllowed(source, command))
+            {
+                _logger.Error($"Rejected the '{command}' command from '{source}'.");
+                return;
+            }
+
+            switch (command)
             {
                 case "toggle-topmost":
                     _app.ToggleTopmost();
@@ -777,8 +847,11 @@ public partial class MainWindow : Window
                     break;
             }
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
+            // A third-party skin can post any JSON shape; GetString() throws on a
+            // non-string element, so a malformed message must never reach the
+            // dispatcher as an unhandled exception.
             _logger.Error("Ignored an invalid dashboard message.", exception);
         }
     }

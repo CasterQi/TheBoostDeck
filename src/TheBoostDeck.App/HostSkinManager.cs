@@ -54,12 +54,11 @@ internal static class HostSkinManager
                   if (!frame || event.source !== frame.contentWindow) return;
                   const data = event.data;
                   if (!data || data.__tbdHostManagerRequest !== true) return;
+                  // Only the close request is handled here. Every other panel
+                  // request goes straight to the host from the panel frame, so
+                  // the skin page never gets to forward host commands.
                   if (data.type === 'close') {
                     frame.remove();
-                    return;
-                  }
-                  if (data.type === 'request' && window.chrome && window.chrome.webview) {
-                    window.chrome.webview.postMessage(data.payload);
                   }
                 });
 
